@@ -400,6 +400,10 @@ On shutdown, `dispose()` closes the pool.
 
 ## Documentation
 
+Coding agents can use [llms.txt](https://sqlakit.readthedocs.io/llms.txt)
+to find a guide or [llms-full.txt](https://sqlakit.readthedocs.io/llms-full.txt)
+to read all the guides, examples and API signatures in one request.
+
 [Getting started](docs/getting-started.md) builds a database, a model and a
 test from an empty file. The rest is under [`docs/`](docs/):
 [compared to SQLAlchemy](docs/comparison.md), [queries](docs/queries.md),
