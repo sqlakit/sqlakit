@@ -1408,7 +1408,7 @@ class _LazyBind:
     def get_bind(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if self.bind is None and self._sqlakit_checkout is not None:
             self.bind = self._sqlakit_checkout()
-        return super().get_bind(*args, **kwargs)  # ty: ignore[unresolved-attribute]
+        return super().get_bind(*args, **kwargs)  # ty: ignore[missing-attribute]
 
 
 @cache
