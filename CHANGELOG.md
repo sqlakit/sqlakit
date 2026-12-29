@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0
+
+### Fixed
+
+- `ty` 1.5.0 no longer warns about two renamed rules when checking the
+  `sqlakit` source. The `ty: ignore` comments now use `missing-attribute`
+  and `import-not-found`.
+
 ## 0.22.12
 
 ### Added
