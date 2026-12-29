@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25.0
+
+### Added
+
+- Coding agents can use [llms.txt](https://sqlakit.readthedocs.io/llms.txt)
+  to find a Markdown guide or read the guides, tested examples and API
+  signatures together in [llms-full.txt](https://sqlakit.readthedocs.io/llms-full.txt).
+  Each documentation page also links to its Markdown copy.
+
 ## 0.24.0
 
 ### Added
