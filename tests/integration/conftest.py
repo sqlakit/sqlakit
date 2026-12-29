@@ -13,6 +13,7 @@ import sys
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
+import pytest_docker
 import sqlalchemy as sa
 import sqlalchemy.exc
 
@@ -76,7 +77,7 @@ def dialect(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="session")
-def url(dialect: str, docker_services: pytest.FixtureRequest) -> str:
+def url(dialect: str, docker_services: pytest_docker.Services) -> str:
     """Return the URL of a database that answers."""
     address = URLS[dialect]
     # A connection the server resets while it starts leaves its socket to the
@@ -84,7 +85,7 @@ def url(dialect: str, docker_services: pytest.FixtureRequest) -> str:
     hook = sys.unraisablehook
     sys.unraisablehook = lambda _: None
     try:
-        docker_services.wait_until_responsive(  # ty: ignore[unresolved-attribute]
+        docker_services.wait_until_responsive(
             timeout=WAIT.get(dialect, 120.0),
             pause=1.0,
             check=lambda: _responds(address),
@@ -110,10 +111,10 @@ async def async_db(dialect: str, url: str) -> AsyncIterator[AsyncDatabase]:
 
 
 @pytest.fixture(scope="session")
-def postgres(docker_services: pytest.FixtureRequest) -> str:
+def postgres(docker_services: pytest_docker.Services) -> str:
     """The PostgreSQL URL, for the tests that are about PostgreSQL alone."""
     address = URLS["postgres"]
-    docker_services.wait_until_responsive(  # ty: ignore[unresolved-attribute]
+    docker_services.wait_until_responsive(
         timeout=120.0, pause=0.5, check=lambda: _responds(address)
     )
     return address

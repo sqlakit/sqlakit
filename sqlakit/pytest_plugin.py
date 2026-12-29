@@ -125,7 +125,7 @@ def pytest_terminal_summary(
     if where is None or not reported:
         return
     # Installed apart from `sqlakit`, and only when a report is asked for.
-    from sqlakit_debugserver import (  # noqa: PLC0415  # ty: ignore[unresolved-import]
+    from sqlakit_debugserver import (  # noqa: PLC0415  # ty: ignore[import-not-found]
         as_payload,
         write_report,
     )

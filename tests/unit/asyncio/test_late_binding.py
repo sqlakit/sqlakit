@@ -176,7 +176,9 @@ async def test_autocommit_finds_the_database_when_it_is_called(
 ) -> None:
     @autocommit
     async def isolation() -> Any:
-        options = real.connection.sync_connection.get_execution_options()  # ty: ignore[unresolved-attribute]
+        sync_connection = real.connection.sync_connection
+        assert sync_connection is not None
+        options = sync_connection.get_execution_options()
         return options.get("isolation_level")
 
     @autocommit(using=lambda: test_db)

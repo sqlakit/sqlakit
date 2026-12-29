@@ -95,7 +95,7 @@ def test_typos_still_look_like_typos(db: Databases) -> None:
     db.configure("sqlite://")
 
     with pytest.raises(AttributeError):
-        _ = db.sesion  # ty: ignore[unresolved-attribute]  # codespell:ignore
+        _ = db.sesion  # ty: ignore[missing-attribute]  # codespell:ignore
 
 
 # aliases
