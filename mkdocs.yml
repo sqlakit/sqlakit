@@ -1,10 +1,12 @@
 site_name: SQLAKit
-site_description: "A toolkit for SQLAlchemy applications."
+site_description: SQLAlchemy 2 sessions, transactions, typed queries and SQL templates for sync and async Python applications.
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, 'https://sqlakit.readthedocs.io/en/stable/']
 repo_url: https://github.com/sqlakit/sqlakit
 edit_uri: ""
 
 theme:
   name: material
+  custom_dir: tools/overrides
   logo: assets/logo.svg
   favicon: assets/favicon.svg
   font:
@@ -52,6 +54,45 @@ extra_css:
 
 plugins:
   - search
+  - llmstxt:
+      full_output: llms-full.txt
+      preprocess: tools/llms.py
+      markdown_description: |
+        Install `sqlakit` for Python 3.11+. For async code install
+        `sqlakit[asyncio]` and an async driver. Match the documentation
+        version to the project's dependency lockfile.
+
+        Import `Database` from `sqlakit` for sync code or `sqlakit.asyncio`
+        for async code. Use `db.session` and `db.connection` inside a block.
+        Wrap writes in `with db.transaction():` or `async with db.transaction():`.
+        Open a separate block in each concurrent task.
+
+        Use `db.query(User)` with plain SQLAlchemy models. The optional model
+        layer also provides `User.query`. Chain `where()` and `order_by()`
+        synchronously. In async code await operations such as `all()`,
+        `page()` and `get_or_create()`. Order before paginating. Bind SQL
+        values with `:name` parameters.
+
+        For all guides and API signatures in one request, use `llms-full.txt`
+        alongside this file.
+      sections:
+        Start here:
+          - getting-started.md: Build a SQLite app, write a transaction and run a test.
+          - index.md: Choose the sync or async API.
+          - examples.md: Tested FastAPI, Flask and SQLModel applications.
+          - reference.md: Check signatures, arguments, exceptions and async equivalents.
+        Work with data:
+          - databases.md: Configure engines, pools and the registry.
+          - context.md: Choose a block, nest transactions, handle retries and isolate async tasks.
+          - queries.md: Filter, join, order, paginate and write rows in bulk.
+          - sql.md: Bind parameters, use template macros, type rows and run sqlakit check.
+          - models.md: Use Active Record, custom queries and soft deletes.
+          - routing.md: Route reads and writes by alias or tenant.
+        Test and debug:
+          - testing.md: Set up pytest fixtures, roll back each test and assert query budgets.
+          - debugging.md: Record SQL, find repeated queries and inspect execution plans.
+        Optional:
+          - comparison.md: Compare session and transaction patterns side by side.
   - mkdocstrings:
       handlers:
         python:
@@ -76,5 +117,6 @@ markdown_extensions:
       check_paths: true
   - pymdownx.highlight:
       anchor_linenums: true
+      pygments_lang_class: true
   - toc:
       permalink: true
