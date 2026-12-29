@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import DeclarativeBase
 
 from sqlakit._base import DEFAULT_ALIAS
+from sqlakit._explain import explain
 from sqlakit._model import (
     BaseModel,
     BaseSoftDeletes,
@@ -38,7 +39,9 @@ from sqlakit._query import (
     one_row_or_none,
     orderable,
     ordered,
+    page_bounds,
 )
+from sqlakit._writes import find_or_write, upsert
 from sqlakit.exceptions import InstanceNotFoundError
 
 from ._db import Database
@@ -257,6 +260,13 @@ class Query(BaseQuery[ModelT]):
         result = await self._rows(self._executable())
         return one_row_or_none(result, self.model.__name__)
 
+    async def explain(self) -> str:
+        """Return the estimated execution plan for this SELECT as text.
+
+        Supported on SQLite, PostgreSQL, MySQL and MariaDB. No ANALYZE runs.
+        """
+        return await self.db.session.run_sync(explain, self._explain_select())
+
     async def count(self) -> int:
         """Count the matching rows."""
         return await self.db.session.scalar(self._count_statement()) or 0
@@ -294,6 +304,7 @@ class Query(BaseQuery[ModelT]):
             UnorderedPageError: if the query names no order.
 
         """
+        page_bounds(limit, offset)
         if not total:
             result = await self._rows(
                 self._page_statement(limit=limit + 1, offset=offset)
@@ -340,9 +351,10 @@ class Query(BaseQuery[ModelT]):
             InvalidCursorError: if the cursor was not made for this ordering.
 
         """
+        page_bounds(limit)
         statement = self._cursor_statement(limit=limit, cursor=cursor)
-        result = await self._rows(statement)
-        return self._cursor_page(list(result.all()), limit=limit, cursor=cursor)
+        result = await self.db.session.execute(statement)
+        return self._cursor_page(result.unique().all(), limit=limit, cursor=cursor)
 
     async def chunks(self, size: int) -> AsyncIterator[Sequence[ModelT]]:
         """Read every matching row, ``size`` of them at a time.
@@ -437,6 +449,70 @@ class Query(BaseQuery[ModelT]):
         self.db.session.add(instance)
         await self._persist()
         return instance
+
+    async def get_or_create(
+        self,
+        *,
+        defaults: Mapping[str, Any] | None = None,
+        **fields: Any,  # noqa: ANN401
+    ) -> tuple[ModelT, bool]:
+        """Look up a row by unique fields and return (instance, created).
+
+        Use defaults only when inserting. A savepoint protects the outer transaction
+        if another writer inserts the same key first.
+        """
+        result = await self.db.session.run_sync(
+            find_or_write,
+            self.model,
+            self._write_lookup(fields),
+            fields,
+            defaults,
+            update=False,
+        )
+        if result[1]:
+            await self._persist()
+        return result
+
+    async def update_or_create(
+        self,
+        *,
+        defaults: Mapping[str, Any] | None = None,
+        **fields: Any,  # noqa: ANN401
+    ) -> tuple[ModelT, bool]:
+        """Look up a row by unique fields and return (instance, created).
+
+        Apply defaults to an existing row too. A savepoint protects the outer transaction
+        if another writer inserts the same key first.
+        """
+        result = await self.db.session.run_sync(
+            find_or_write,
+            self.model,
+            self._write_lookup(fields),
+            fields,
+            defaults,
+            update=True,
+        )
+        await self._persist()
+        return result
+
+    async def upsert_many(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        conflict: Sequence[str],
+        update: Sequence[str],
+    ) -> int:
+        """Insert rows and update the named columns on a unique key conflict.
+
+        Return the number of input rows. Pass an empty update list to keep
+        existing rows. Use a transaction to commit the whole batch together.
+        """
+        count = await self.db.session.run_sync(
+            upsert, self._insert_target(), rows, conflict, update
+        )
+        if count:
+            await self._persist()
+        return count
 
     async def create_many(self, rows: Sequence[Mapping[str, Any]]) -> int:
         """Write these rows in one statement, and return how many.

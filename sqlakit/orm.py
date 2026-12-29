@@ -18,6 +18,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from ._base import DEFAULT_ALIAS
 from ._db import Database
+from ._explain import explain
 from ._model import (
     BaseModel,
     BaseSoftDeletes,
@@ -39,8 +40,10 @@ from ._query import (
     one_row_or_none,
     orderable,
     ordered,
+    page_bounds,
 )
 from ._registry import db
+from ._writes import find_or_write, upsert
 from .exceptions import InstanceNotFoundError
 
 if TYPE_CHECKING:
@@ -238,6 +241,13 @@ class Query(BaseQuery[ModelT]):
         """
         return one_row_or_none(self._rows(self._executable()), self.model.__name__)
 
+    def explain(self) -> str:
+        """Return the estimated execution plan for this SELECT as text.
+
+        Supported on SQLite, PostgreSQL, MySQL and MariaDB. No ANALYZE runs.
+        """
+        return explain(self.db.session, self._explain_select())
+
     def count(self) -> int:
         """Count the matching rows."""
         return self.db.session.scalar(self._count_statement()) or 0
@@ -274,6 +284,7 @@ class Query(BaseQuery[ModelT]):
             UnorderedPageError: if the query names no order.
 
         """
+        page_bounds(limit, offset)
         if not total:
             rows = list(
                 self._rows(self._page_statement(limit=limit + 1, offset=offset)).all()
@@ -319,9 +330,10 @@ class Query(BaseQuery[ModelT]):
             InvalidCursorError: if the cursor was not made for this ordering.
 
         """
+        page_bounds(limit)
         statement = self._cursor_statement(limit=limit, cursor=cursor)
-        rows = list(self._rows(statement).all())
-        return self._cursor_page(rows, limit=limit, cursor=cursor)
+        result = self.db.session.execute(statement)
+        return self._cursor_page(result.unique().all(), limit=limit, cursor=cursor)
 
     def chunks(self, size: int) -> Iterator[Sequence[ModelT]]:
         """Read every matching row, ``size`` of them at a time.
@@ -419,6 +431,68 @@ class Query(BaseQuery[ModelT]):
         self.db.session.add(instance)
         self._persist()
         return instance
+
+    def get_or_create(
+        self,
+        *,
+        defaults: Mapping[str, Any] | None = None,
+        **fields: Any,  # noqa: ANN401
+    ) -> tuple[ModelT, bool]:
+        """Look up a row by unique fields and return (instance, created).
+
+        Use defaults only when inserting. A savepoint protects the outer transaction
+        if another writer inserts the same key first.
+        """
+        result = find_or_write(
+            self.db.session,
+            self.model,
+            self._write_lookup(fields),
+            fields,
+            defaults,
+            update=False,
+        )
+        if result[1]:
+            self._persist()
+        return result
+
+    def update_or_create(
+        self,
+        *,
+        defaults: Mapping[str, Any] | None = None,
+        **fields: Any,  # noqa: ANN401
+    ) -> tuple[ModelT, bool]:
+        """Look up a row by unique fields and return (instance, created).
+
+        Apply defaults to an existing row too. A savepoint protects the outer transaction
+        if another writer inserts the same key first.
+        """
+        result = find_or_write(
+            self.db.session,
+            self.model,
+            self._write_lookup(fields),
+            fields,
+            defaults,
+            update=True,
+        )
+        self._persist()
+        return result
+
+    def upsert_many(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        conflict: Sequence[str],
+        update: Sequence[str],
+    ) -> int:
+        """Insert rows and update the named columns on a unique key conflict.
+
+        Return the number of input rows. Pass an empty update list to keep
+        existing rows. Use a transaction to commit the whole batch together.
+        """
+        count = upsert(self.db.session, self._insert_target(), rows, conflict, update)
+        if count:
+            self._persist()
+        return count
 
     def create_many(self, rows: Sequence[Mapping[str, Any]]) -> int:
         """Write these rows in one statement, and return how many.

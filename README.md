@@ -13,8 +13,6 @@ $ pip install sqlakit
 ## A quick example
 
 ```python
-import sqlalchemy as sa
-
 from sqlakit import Database
 
 from app.models import User
@@ -22,21 +20,15 @@ from app.models import User
 db = Database("postgresql+psycopg://localhost/app")
 
 
-def get_user(email: str) -> User | None:
-    return db.session.scalars(sa.select(User).where(User.email == email)).first()
-
-
 @db.transaction
 def get_or_create_user(email: str, name: str) -> User:
-    user = get_user(email)
-    if user is None:
-        user = User(email=email, name=name)
-        db.session.add(user)
+    user, _ = db.query(User).get_or_create(email=email, defaults={"name": name})
     return user
 ```
 
-Both functions use the same session, and you don't pass it between them. The
-`@db.transaction` decorator opens it, and commits when the function returns.
+Give `User.email` a unique constraint. If two requests try to create the
+same user, `get_or_create()` retries the lookup after a conflict. The
+`@db.transaction` decorator opens the block and commits on return.
 
 Outside a block there is no session: `db.session` raises `MissingSessionError`
 instead of silently opening a connection. `db.connection` works the same way
@@ -400,9 +392,8 @@ async def create_user(payload: UserCreate) -> UserResponse:
 No `Depends(get_session)`, no session factories, and no `async with` in the
 handler.
 
-Use the `Database` from `sqlakit.asyncio` here. With the sync one the block
-closes before the async handler runs, and the handler fails with
-`MissingConnectionError`.
+Use the `Database` from `sqlakit.asyncio` here. The synchronous transaction
+decorator raises `TypeError` when you apply it to an async handler.
 
 There is nothing to open at startup: `SQLAKit` creates the engine on first use.
 On shutdown, `dispose()` closes the pool.

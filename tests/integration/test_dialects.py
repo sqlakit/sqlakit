@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 import sqlalchemy.exc
+import sqlalchemy.orm
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from sqlakit import Database, TransactionRolledBackError
@@ -306,3 +307,49 @@ async def test_the_async_twin_talks_to_this_database(async_db: AsyncDatabase) ->
 
     async with async_db.transaction() as conn:
         await conn.run_sync(AsyncBase.metadata.drop_all)
+
+
+def test_lookup_savepoints_and_upsert(db: Database) -> None:
+    with db.transaction():
+        query = Event.query
+        when = datetime(2026, 2, 1)
+        event, created = query.get_or_create(
+            id=6, defaults={"name": "first", "at": when}
+        )
+        assert created
+        assert query.update_or_create(id=6, defaults={"name": "changed"}) == (
+            event,
+            False,
+        )
+        assert event.name == "changed"
+        with pytest.raises(sa.exc.IntegrityError):
+            query.get_or_create(id=7, defaults={"at": when})
+        rows = [
+            {"id": 6, "name": "existing", "at": when},
+            {"id": 7, "name": "new", "at": when},
+        ]
+        assert (
+            query.with_deleted().upsert_many(rows, conflict=["id"], update=["name"])
+            == 2
+        )
+    with db.connect():
+        assert Event.query.get_one(6).name == "existing"
+        assert Event.query.get_one(7).name == "new"
+
+
+def test_explain_bound_values_and_join_pages(db: Database, dialect: str) -> None:
+    with db.connect():
+        query = Event.query.where(Event.id.in_([1, 2]))
+        if dialect == "oracle":
+            with pytest.raises(NotImplementedError):
+                query.explain()
+        else:
+            assert query.explain()
+        other = sa.orm.aliased(Event)
+        joined = Event.query.join(other, other.id >= Event.id).order_by(Event.id)
+        first = joined.page(limit=2)
+        assert first.total == 5
+        assert [row.id for row in first.items] == [1, 2]
+        cursor = joined.load_only(Event.id).order_by(Event.at).cursor_page(limit=2)
+        assert cursor.has_next
+        assert [row.id for row in cursor.items] == [1, 2]

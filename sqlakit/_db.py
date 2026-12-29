@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import inspect
 import itertools
 import logging
 import time
@@ -44,6 +45,40 @@ _FuncT = TypeVar("_FuncT", bound="Callable[..., Any]")
 __all__ = ["Database", "RetryingTransaction", "Transaction"]
 
 logger = logging.getLogger("sqlakit")
+
+
+def require_sync(func: Callable[..., Any]) -> None:
+    if inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func):
+        message = "A synchronous database block cannot wrap an async function. Use sqlakit.asyncio instead."
+        raise TypeError(message)
+
+
+class _SyncBlock(ContextDecorator, AbstractContextManager[sa.Connection]):
+    """Check a connection decorator before the first call."""
+
+    def __init__(
+        self, factory: Callable[[], AbstractContextManager[sa.Connection]]
+    ) -> None:
+        self.factory = factory
+        self.block = factory()
+
+    def __enter__(self) -> sa.Connection:
+        return self.block.__enter__()
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool | None:
+        return self.block.__exit__(exc_type, exc, traceback)
+
+    def _recreate_cm(self) -> Self:
+        return type(self)(self.factory)
+
+    def __call__(self, func: _FuncT) -> _FuncT:
+        require_sync(func)
+        return super().__call__(func)
 
 
 class Database(BaseDatabase[sa.Connection, Session]):
@@ -150,9 +185,12 @@ class Database(BaseDatabase[sa.Connection, Session]):
             scope.connection = scope.checkout.get()
         return cast("sa.Connection", scope.connection)
 
-    @contextmanager
-    def connect(self) -> Generator[sa.Connection]:
+    def connect(self) -> _SyncBlock:
         """Open a connection and bind it, or reuse the one already bound."""
+        return _SyncBlock(self._connect)
+
+    @contextmanager
+    def _connect(self) -> Generator[sa.Connection]:
         elsewhere = self._override
         if elsewhere is not None:
             with elsewhere.connect() as connection:
@@ -173,12 +211,12 @@ class Database(BaseDatabase[sa.Connection, Session]):
     def autocommit(
         self,
         func: None = None,
-    ) -> AbstractContextManager[sa.Connection]: ...
+    ) -> _SyncBlock: ...
 
     def autocommit(
         self,
         func: _FuncT | None = None,
-    ) -> _FuncT | AbstractContextManager[sa.Connection]:
+    ) -> _FuncT | _SyncBlock:
         """Run in ``AUTOCOMMIT``, where every statement commits on its own.
 
         For read-only work, which has nothing to commit, and for statements that
@@ -192,7 +230,7 @@ class Database(BaseDatabase[sa.Connection, Session]):
             func: The function to decorate, when used as a bare decorator.
 
         """
-        autocommit = self._autocommit()
+        autocommit = _SyncBlock(self._autocommit)
         if func is not None:
             return autocommit(func)
         return autocommit
@@ -481,6 +519,10 @@ class Transaction(ContextDecorator, AbstractContextManager["sa.Connection"]):
         self.commit_on_error = commit_on_error
         self._stacks: list[ExitStack] = []
 
+    def __call__(self, func: _FuncT) -> _FuncT:
+        require_sync(func)
+        return super().__call__(func)
+
     def _recreate_cm(self) -> Transaction:
         """Give every decorated call a transaction of its own.
 
@@ -590,9 +632,11 @@ class Transaction(ContextDecorator, AbstractContextManager["sa.Connection"]):
         ) -> None:
             if scope.session is None:
                 return
-            if self._keeps(exc):
-                scope.session.commit()
-            scope.session.close()
+            try:
+                if self._keeps(exc):
+                    scope.session.commit()
+            finally:
+                scope.session.close()
 
         return close_session
 
@@ -653,6 +697,8 @@ class RetryingTransaction(BaseRetryingTransaction):
     """
 
     def __call__(self, func: _FuncT) -> _FuncT:
+        require_sync(func)
+
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
             transaction = self.transaction()

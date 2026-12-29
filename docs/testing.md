@@ -644,12 +644,14 @@ def test_the_list_page_costs_two_queries() -> None:
         User.query.order_by("name").page(limit=10)
 ```
 
-The checks work alone or combined: an exact number, an `at_most` ceiling, and
-`duplicates=False` to forbid repeats, which catches an N+1.
+You can combine an exact count or an `at_most` ceiling with
+`duplicates=False` to catch an N+1. Use `max_duration_ms` to limit the
+sum of all statement times in milliseconds. Time spent in application
+code between queries doesn't count.
 
 ```python
-with db.assert_queries(at_most=5):
-    ...  # an upper bound instead of an exact number
+with db.assert_queries(at_most=5, max_duration_ms=100):
+    ...  # at most five statements and 100 ms of SQL in all
 with db.assert_queries(duplicates=False):
     ...  # no repeats allowed, catches N+1
 with db.assert_queries(3, duplicates=False):

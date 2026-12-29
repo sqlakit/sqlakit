@@ -1197,3 +1197,22 @@ def test_a_block_opened_under_unbound_joins_the_one_outside(db: Database) -> Non
 def test_unbound_outside_a_block_is_what_production_looks_like(db: Database) -> None:
     with db.unbound(), pytest.raises(MissingSessionError):
         _ = db.session
+
+
+def test_sync_decorators_refuse_coroutines_before_the_first_call(db: Database) -> None:
+    async def handler() -> None:
+        pass
+
+    for decorate in (
+        db.transaction,
+        db.transaction(),
+        db.transaction(retry_on=ValueError),
+        db.autocommit,
+        db.autocommit(),
+        db.connect(),
+        sqlakit.transaction,
+        sqlakit.transaction(retry_on=ValueError),
+        sqlakit.autocommit,
+    ):
+        with pytest.raises(TypeError, match=r"sqlakit\.asyncio"):
+            decorate(handler)

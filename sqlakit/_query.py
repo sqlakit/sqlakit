@@ -779,14 +779,7 @@ class BaseQuery(Generic[ModelT]):
         """Return the loader options a lookup by key carries over."""
         self._reject_statement("get")
         select = self._select
-        carried = {
-            "where": select.whereclause is not None,
-            "limit": select._limit_clause is not None,  # noqa: SLF001
-            "offset": select._offset_clause is not None,  # noqa: SLF001
-            "order_by": bool(select._order_by_clauses),  # noqa: SLF001
-            "join": bool(select._setup_joins),  # noqa: SLF001
-        }
-        present = tuple(name for name, carries in carried.items() if carries)
+        present = _dropped(select, include_where=True)
         if present:
             raise KeyLookupError(present)
         return select._with_options  # noqa: SLF001
@@ -810,7 +803,11 @@ class BaseQuery(Generic[ModelT]):
             return None
         mapper = sa.inspect(self.model, raiseerr=True)
         if isinstance(ident, Mapping):
-            criteria = [mapper.columns[name] == value for name, value in ident.items()]
+            names = key_names(self.model, ())
+            if set(ident) != set(names):
+                message = f"Expected primary key fields {names}"
+                raise sa_exc.InvalidRequestError(message)
+            criteria = [mapper.columns[name] == ident[name] for name in names]
         else:
             values = ident if isinstance(ident, tuple) else (ident,)
             criteria = [
@@ -847,9 +844,13 @@ class BaseQuery(Generic[ModelT]):
 
     def _count_statement(self) -> sa.Select[tuple[int]]:
         self._reject_statement("count")
-        return sa.select(sa.func.count()).select_from(
-            self._filtered().order_by(None).subquery()
-        )
+        select = self._filtered().order_by(None)
+        if _joined(select):
+            select = select.with_only_columns(
+                *sa.inspect(self.model, raiseerr=True).primary_key,
+                maintain_column_froms=True,
+            ).distinct()
+        return sa.select(sa.func.count()).select_from(select.subquery())
 
     def _exists_statement(self) -> sa.Select[tuple[bool]]:
         self._reject_statement("exists")
@@ -858,7 +859,40 @@ class BaseQuery(Generic[ModelT]):
     def _page_statement(self, *, limit: int, offset: int) -> sa.Select[Any]:
         self._reject_statement("page")
         self._require_ordering()
-        return self._tiebroken(self._filtered()).limit(limit).offset(offset)
+        return self._window(self._tiebroken(self._filtered()), limit, offset)
+
+    def _window(
+        self, select: sa.Select[Any], limit: int, offset: int | None = None
+    ) -> sa.Select[Any]:
+        """Limit model identities before a join can repeat a row.
+
+        An ordering on a joined column can give a parent several positions.
+        Keep its first, just as Result.unique() does, then load the whole
+        join for these parents so contains_eager gets every child.
+        """
+        if not _joined(select):
+            return select.limit(limit).offset(offset)
+        keys = sa.inspect(self.model, raiseerr=True).primary_key
+        order = select._order_by_clauses  # noqa: SLF001
+        position = sa.func.row_number().over(order_by=order)
+        ranked = (
+            select.limit(None)
+            .offset(None)
+            .order_by(None)
+            .with_only_columns(*keys, position, maintain_column_froms=True)
+            .subquery()
+        )
+        *ids, rank = ranked.c
+        page = (
+            sa.select(*ids)
+            .group_by(*ids)
+            .order_by(sa.func.min(rank))
+            .limit(limit)
+            .offset(offset)
+            .subquery()
+        )
+        match = sa.and_(*(col == key for col, key in zip(keys, page.c, strict=True)))
+        return select.limit(None).offset(None).join_from(self.model, page, match)
 
     def _tiebroken(self, select: sa.Select[Any]) -> sa.Select[Any]:
         """Append the key, so rows with equal sort values keep their places.
@@ -909,7 +943,11 @@ class BaseQuery(Generic[ModelT]):
             select = select.where(
                 _seek(ordering, _decode(cursor, ordering, ordering_key))
             )
-        return select.limit(limit + 1)
+        # Select the actual sort values even when the ORM defers a column
+        # or has an older instance in its identity map.
+        return self._window(select, limit + 1).add_columns(
+            *(item.column for item in ordering)
+        )
 
     def _require_ordering(self) -> None:
         """Refuse a page the database is free to order as it likes."""
@@ -953,6 +991,23 @@ class BaseQuery(Generic[ModelT]):
                 ordering.append(_Ordering(column, descending, attribute))
         return ordering
 
+    def _write_lookup(self, fields: Mapping[str, Any]) -> sa.Select[Any]:
+        self._lookup_options()
+        if not fields:
+            message = "Pass at least one field to look up the row"
+            raise ValueError(message)
+        return self._filtered().filter_by(**fields)
+
+    def _insert_target(self) -> type[ModelT]:
+        if self._bulk_criteria("upsert_many"):
+            method = "upsert_many"
+            raise BulkQueryError(method, ("where",))
+        return self.model
+
+    def _explain_select(self) -> sa.Select[Any]:
+        self._reject_statement("explain")
+        return self._filtered()
+
     def _update_statement(self, values: Mapping[str, Any]) -> sa.Update:
         return (
             sa.update(self.model).where(*self._bulk_criteria("update")).values(**values)
@@ -974,13 +1029,7 @@ class BaseQuery(Generic[ModelT]):
         """Return what a bulk statement carries over: the narrowing, nothing else."""
         self._reject_statement(method)
         select = self._filtered()
-        carried = {
-            "limit": select._limit_clause is not None,  # noqa: SLF001
-            "offset": select._offset_clause is not None,  # noqa: SLF001
-            "order_by": bool(select._order_by_clauses),  # noqa: SLF001
-            "join": bool(select._setup_joins),  # noqa: SLF001
-        }
-        dropped = tuple(name for name, present in carried.items() if present)
+        dropped = _dropped(select, include_where=False)
         if dropped:
             raise BulkQueryError(method, dropped)
         return [] if select.whereclause is None else [select.whereclause]
@@ -999,7 +1048,7 @@ class BaseQuery(Generic[ModelT]):
 
     def _cursor_page(
         self,
-        rows: list[ModelT],
+        rows: Sequence[sa.Row[Any]],
         *,
         limit: int,
         cursor: str | None = None,
@@ -1011,29 +1060,30 @@ class BaseQuery(Generic[ModelT]):
         """
         backwards = cursor is not None and _is_backwards(cursor)
         more = len(rows) > limit
-        items = rows[:limit]
+        page = list(rows[:limit])
         if backwards:
-            items.reverse()
+            page.reverse()
+        items = [row[0] for row in page]
         if not items:
             return CursorPage(items=items)
         if backwards:
             # The page ahead is the one this request came from.
             return CursorPage(
                 items=items,
-                next_cursor=self._cursor_at(items[-1]),
-                previous_cursor=self._cursor_at(items[0], backwards=True)
+                next_cursor=self._cursor_at(page[-1]),
+                previous_cursor=self._cursor_at(page[0], backwards=True)
                 if more
                 else None,
             )
         return CursorPage(
             items=items,
-            next_cursor=self._cursor_at(items[-1]) if more else None,
-            previous_cursor=self._cursor_at(items[0], backwards=True)
+            next_cursor=self._cursor_at(page[-1]) if more else None,
+            previous_cursor=self._cursor_at(page[0], backwards=True)
             if cursor is not None
             else None,
         )
 
-    def _cursor_at(self, row: ModelT, *, backwards: bool = False) -> str:
+    def _cursor_at(self, row: sa.Row[Any], *, backwards: bool = False) -> str:
         """Return the cursor that reads on from this row, one way or the other.
 
         Raises:
@@ -1045,12 +1095,40 @@ class BaseQuery(Generic[ModelT]):
         """
         ordering, ordering_key = self._keyset()
         values = []
-        for item in ordering:
-            value = getattr(row, item.attribute)
+        for item, value in zip(ordering, row[1:], strict=True):
             if value is None:
                 raise NullCursorValueError(item.attribute)
             values.append(value)
         return _encode(values, backwards=backwards, ordering=ordering_key)
+
+
+def _dropped(select: sa.Select[Any], *, include_where: bool) -> tuple[str, ...]:
+    """Clauses a primary-key lookup or a bulk write cannot preserve."""
+    carried = {
+        "where": include_where and select.whereclause is not None,
+        "limit": select._limit_clause is not None,  # noqa: SLF001
+        "offset": select._offset_clause is not None,  # noqa: SLF001
+        "order_by": bool(select._order_by_clauses),  # noqa: SLF001
+        "join": bool(select._setup_joins),  # noqa: SLF001
+        "group_by": bool(select._group_by_clauses),  # noqa: SLF001
+        "having": bool(select._having_criteria),  # noqa: SLF001
+        "select_from": bool(select._from_obj),  # noqa: SLF001
+        "fetch": select._fetch_clause is not None,  # noqa: SLF001
+    }
+    return tuple(name for name, present in carried.items() if present)
+
+
+def _joined(select: sa.Select[Any]) -> bool:
+    return bool(select._setup_joins) or any(  # noqa: SLF001
+        isinstance(source, sa.Join)
+        for source in select._from_obj  # noqa: SLF001
+    )
+
+
+def page_bounds(limit: int, offset: int = 0) -> None:
+    if limit <= 0 or offset < 0:
+        message = "A page needs limit > 0 and offset >= 0"
+        raise ValueError(message)
 
 
 def orderable_columns(model: type[Any]) -> Mapping[str, Any]:

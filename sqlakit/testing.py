@@ -23,6 +23,7 @@ def assert_queries(
     *,
     at_most: int | None = None,
     duplicates: bool = True,
+    max_duration_ms: float | None = None,
     using: str | Any = None,  # noqa: ANN401
 ) -> Generator[Recording]:
     """Assert what the block asks of the database.
@@ -38,8 +39,8 @@ def assert_queries(
         render(users)  # the N+1 test, without a number
     ```
 
-    The three checks stand alone or together: a count, a ceiling, and whether a
-    statement may run twice. What fails prints the statements, numbered and
+    Set a count, a ceiling, a time limit for all SQL in milliseconds, or
+    forbid repeated statements. What fails prints the statements, numbered and
     timed, with the repeated ones pointing at each other.
 
     ``using`` is the database to watch, as an alias or as the database itself.
@@ -55,7 +56,7 @@ def assert_queries(
         UnknownDatabaseError: if no configured registry has that alias.
 
     """
-    require_expectation(count, at_most, duplicates)
+    require_expectation(count, at_most, duplicates, max_duration_ms)
 
     with ExitStack() as stack:
         recording = Recording()
@@ -63,7 +64,13 @@ def assert_queries(
             stack.enter_context(db.recording(into=recording))
         yield recording
 
-    check(recording, count=count, at_most=at_most, duplicates=duplicates)
+    check(
+        recording,
+        count=count,
+        at_most=at_most,
+        duplicates=duplicates,
+        max_duration_ms=max_duration_ms,
+    )
 
 
 def _watched(using: str | Any) -> list[Any]:  # noqa: ANN401
