@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.24.0
+
+### Added
+
+- `get_or_create()` and `update_or_create()` return the instance and whether
+  they inserted it. `upsert_many()` inserts a batch and updates the fields
+  you name on a key conflict.
+- `query.explain()` returns an estimated plan on SQLite, PostgreSQL, MySQL
+  and MariaDB. Send `record.for_display()` to the debug server to see the
+  plan and any errors alongside the SQL.
+- `assert_queries(max_duration_ms=100)` limits the time all statements take
+  together, including in the pytest fixture.
+
+### Changed
+
+- `recording()` and `assert_queries()` now count failed statements.
+  `Statement.error` gives the exception class name.
+- Use `sqlakit.asyncio` for async handlers. Applying a synchronous
+  transaction, connection or autocommit decorator to one raises `TypeError`
+  at decoration time.
+- Pages raise `ValueError` for a nonpositive limit or a negative offset.
+
+### Fixed
+
+- A grouped query could update or delete rows outside its `HAVING` clause.
+  Bulk writes now raise `BulkQueryError` for `group_by`, `having`, `fetch`
+  and explicit `select_from`. Primary key lookups raise `KeyLookupError`
+  for the same clauses. A lookup on a filtered model also checks that a
+  mapping names the full primary key.
+- A join could count one model several times and end a page too early.
+  Counts and pages now use each model's primary key once.
+- A cursor reads deferred ordering values in the page query. This avoids
+  extra reads and `MissingGreenlet` under asyncio.
+- A transaction closes its session even if the final commit fails.
+
 ## 0.23.0
 
 ### Fixed

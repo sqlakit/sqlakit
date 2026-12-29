@@ -153,6 +153,7 @@ class AssertQueries(Protocol):
         *,
         at_most: int | None = None,
         duplicates: bool = True,
+        max_duration_ms: float | None = None,
         using: Any = None,  # noqa: ANN401 - an alias, or the database itself
     ) -> AbstractContextManager[Recording]: ...
 

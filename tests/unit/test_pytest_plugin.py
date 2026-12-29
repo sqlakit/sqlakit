@@ -152,7 +152,7 @@ def test_assert_queries_watches_the_databases_under_test(
 
         @pytest.mark.db
         def test_both_databases_are_counted(assert_queries):
-            with assert_queries(2):
+            with assert_queries(2, max_duration_ms=10000):
                 Order.query.count()
                 Report.query.count()
 

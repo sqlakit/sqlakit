@@ -24,6 +24,32 @@ A recording skips transaction control. `BEGIN` and `COMMIT` reach a cursor on
 some drivers and not on others, so counting them would give the same code
 different numbers on `SQLite` and `PostgreSQL`.
 
+A failed statement counts too. Its `Statement.error` holds the exception
+class name from the driver. A successful statement has `error=None`.
+
+## Inspect a query plan
+
+To see how the database would find a user, ask for the estimated plan.
+
+```python
+with db.connect(), db.recording() as record:
+    plan = db.query(User).where(User.email == email).explain()
+```
+
+`explain()` returns text. It runs `EXPLAIN QUERY PLAN` on `SQLite` and
+`EXPLAIN` on `PostgreSQL`, `MySQL` and `MariaDB`. Other dialects raise
+`NotImplementedError`. The query keeps its bound parameters. The call
+doesn't run `ANALYZE`. In async code, await `explain()`.
+
+The plan is also on `record.statements[0].plan`. To show it under the SQL
+in the [debug server](#the-debug-server), send a display copy of the
+recording. The copy adds plans and error names as SQL comments. The
+original keeps the SQL as the driver received it.
+
+```python
+server(record.for_display())
+```
+
 ## One line per block
 
 ```python

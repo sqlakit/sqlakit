@@ -430,6 +430,7 @@ class BaseDatabase(Generic[ConnectionT, SessionT]):
         *,
         at_most: int | None = None,
         duplicates: bool = True,
+        max_duration_ms: float | None = None,
     ) -> Generator[Recording]:
         """Assert what the block asks of this database.
 
@@ -444,7 +445,7 @@ class BaseDatabase(Generic[ConnectionT, SessionT]):
             render(users)  # the N+1 test, without a number
         ```
 
-        The three checks stand alone or together. What fails prints the statements,
+        The checks stand alone or together. What fails prints the statements,
         numbered and timed, with the repeated ones pointing at each other.
 
         This watches one database. `sqlakit.testing.assert_queries` watches the
@@ -454,15 +455,22 @@ class BaseDatabase(Generic[ConnectionT, SessionT]):
             count: The statements the block is expected to run.
             at_most: A ceiling, for a number that would be brittle.
             duplicates: Whether a statement may run more than once.
+            max_duration_ms: The most time all statements may take together.
 
         Raises:
             TypeError: if there is nothing to assert.
 
         """
-        require_expectation(count, at_most, duplicates)
+        require_expectation(count, at_most, duplicates, max_duration_ms)
         with self.recording() as recording:
             yield recording
-        check(recording, count=count, at_most=at_most, duplicates=duplicates)
+        check(
+            recording,
+            count=count,
+            at_most=at_most,
+            duplicates=duplicates,
+            max_duration_ms=max_duration_ms,
+        )
 
     def _listen(self) -> None:
         with self._listening_lock:
@@ -470,6 +478,7 @@ class BaseDatabase(Generic[ConnectionT, SessionT]):
                 engine = getattr(self.engine, "sync_engine", self.engine)
                 sa.event.listen(engine, "before_cursor_execute", self._statement_began)
                 sa.event.listen(engine, "after_cursor_execute", self._statement_ended)
+                sa.event.listen(engine, "handle_error", self._statement_failed)
                 # Held, rather than looked up again: a block that disposes the
                 # database gets a new engine, and the listeners are on the old.
                 self._listened = engine
@@ -482,9 +491,31 @@ class BaseDatabase(Generic[ConnectionT, SessionT]):
                 engine, self._listened = self._listened, None
                 sa.event.remove(engine, "before_cursor_execute", self._statement_began)
                 sa.event.remove(engine, "after_cursor_execute", self._statement_ended)
+                sa.event.remove(engine, "handle_error", self._statement_failed)
 
-    def _statement_began(self, connection: Any, *_arguments: Any) -> None:  # noqa: ANN401
-        connection.info.setdefault("sqlakit_started", []).append(time.perf_counter())
+    def _statement_began(
+        self,
+        _connection: object,
+        _cursor: object,
+        _sql: str,
+        _parameters: object,
+        context: Any,  # noqa: ANN401
+        _many: bool,  # noqa: FBT001
+    ) -> None:
+        # The execution context lives for one statement, even on a pooled connection.
+        context.sqlakit_started = time.perf_counter()
+
+    def _statement_failed(self, error: sa.ExceptionContext) -> None:
+        if error.execution_context is not None and error.statement is not None:
+            self._statement_ended(
+                error.connection,
+                None,
+                error.statement,
+                error.parameters,
+                error.execution_context,
+                _many=False,
+                error=type(error.original_exception).__name__,
+            )
 
     def _statement_ended(
         self,
@@ -494,14 +525,19 @@ class BaseDatabase(Generic[ConnectionT, SessionT]):
         parameters: Any,  # noqa: ANN401
         _context: Any,  # noqa: ANN401
         _many: bool,  # noqa: FBT001
+        *,
+        error: str | None = None,
     ) -> None:
-        starts = connection.info.get("sqlakit_started")
-        if not starts:
-            # Began before the listeners attached; no start time, not recorded.
+        started = getattr(_context, "sqlakit_started", None)
+        if started is None:
             return
-        started = starts.pop()
+        _context.sqlakit_started = None
         recordings = self._recordings.get()
-        if not recordings or statement.split(None, 1)[0].upper() in _CONTROL:
+        if (
+            not recordings
+            or not statement.strip()
+            or statement.split(None, 1)[0].upper() in _CONTROL
+        ):
             return
         stacks = self._stacks.get()
         skipped = self._skipped.get()
@@ -511,6 +547,8 @@ class BaseDatabase(Generic[ConnectionT, SessionT]):
             return
         record = Statement(
             sql=statement,
+            error=error,
+            _plan=_context.execution_options.get("sqlakit_plan"),
             parameters=parameters,
             duration=time.perf_counter() - started,
             database=self._name,

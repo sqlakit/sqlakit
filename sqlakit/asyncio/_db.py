@@ -634,9 +634,11 @@ class Transaction(
         ) -> None:
             if scope.session is None:
                 return
-            if self._keeps(exc):
-                await scope.session.commit()
-            await scope.session.close()
+            try:
+                if self._keeps(exc):
+                    await scope.session.commit()
+            finally:
+                await scope.session.close()
 
         return close_session
 

@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 from ._base import _DatabaseRegistryMixin, default_backoff, late_bound
-from ._db import Database, RetryingTransaction
+from ._db import Database, RetryingTransaction, require_sync
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -205,6 +205,8 @@ def _opening(opened: Callable[[], Any]) -> Callable[[_FuncT], _FuncT]:
     """Return a decorator that runs the function inside `opened()`."""
 
     def decorate(func: _FuncT) -> _FuncT:
+        require_sync(func)
+
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
             with opened():

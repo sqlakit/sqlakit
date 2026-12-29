@@ -329,7 +329,7 @@ def assert_queries(sqlakit_db: Any) -> AssertQueries:  # noqa: ANN401
     ```
 
     The same checks as `sqlakit.testing.assert_queries`: a count, an `at_most`
-    ceiling, and `duplicates=False` to forbid a statement running twice. It
+    ceiling, `max_duration_ms` for all SQL, and `duplicates=False` to forbid a statement running twice. It
     watches what `sqlakit_db` returned, so a project whose databases are its
     own needs no registry for `using` to name one:
 
@@ -345,15 +345,22 @@ def assert_queries(sqlakit_db: Any) -> AssertQueries:  # noqa: ANN401
         *,
         at_most: int | None = None,
         duplicates: bool = True,
+        max_duration_ms: float | None = None,
         using: Any = None,  # noqa: ANN401
     ) -> Generator[Recording]:
-        require_expectation(count, at_most, duplicates)
+        require_expectation(count, at_most, duplicates, max_duration_ms)
         recording = Recording()
         with ExitStack() as stack:
             for one in _picked(sqlakit_db, _as_asked(using)):
                 stack.enter_context(one.recording(into=recording))
             yield recording
-        check(recording, count=count, at_most=at_most, duplicates=duplicates)
+        check(
+            recording,
+            count=count,
+            at_most=at_most,
+            duplicates=duplicates,
+            max_duration_ms=max_duration_ms,
+        )
 
     return asserted
 

@@ -1,6 +1,6 @@
 [project]
 name = "sqlakit"
-version = "0.23.0"
+version = "0.24.0"
 description = "A toolkit for SQLAlchemy applications."
 readme = "README.md"
 license = "MIT"

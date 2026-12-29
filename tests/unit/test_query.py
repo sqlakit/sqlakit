@@ -7,6 +7,7 @@ from typing import Any, Self, assert_type
 import pytest
 import sqlalchemy as sa
 import sqlalchemy.event
+import sqlalchemy.exc
 from dirty_equals import IsStr
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -1871,6 +1872,8 @@ def test_get_takes_a_key_as_a_mapping(notes: Database) -> None:
     with notes.connect():
         assert Note.query.get({"id": 1}) is not None
         assert Note.query.get({"id": 2}) is None
+        with pytest.raises(sa.exc.InvalidRequestError):
+            Note.query.get({})
 
 
 def test_a_missing_row_names_the_model(db: Database) -> None:

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import sysconfig
 import traceback
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -75,6 +76,18 @@ class Statement:
     stack: tuple[str, ...] = ()
     """Where it came from, when the recording was asked for stacks."""
 
+    _plan: list[str] | None = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+
+    @property
+    def plan(self) -> str | None:
+        """The plan returned by an explicit explain() call."""
+        return "\n".join(self._plan) if self._plan else None
+
+    error: str | None = None
+    """The exception class for a failed statement, without the message."""
+
     @property
     def milliseconds(self) -> float:
         """How long it took, in the unit a log line wants."""
@@ -87,7 +100,7 @@ class Statement:
         Laying it out needs `sqlakit[debug]`; without it this is the statement as it
         ran, on one line.
         """
-        return _formatted(self.sql)
+        return self._status + _formatted(self.sql)
 
     def __rich__(self) -> Any:  # noqa: ANN401
         """Hand `rich` the SQL to colour, if the application prints with it.
@@ -100,7 +113,11 @@ class Statement:
         return Syntax(self.pretty, "sql", background_color="default", word_wrap=True)
 
     def __str__(self) -> str:
-        return " ".join(self.sql.split())
+        return self._status + " ".join(self.sql.split())
+
+    @property
+    def _status(self) -> str:
+        return f"[{self.error}] " if self.error else ""
 
 
 @dataclass
@@ -163,6 +180,23 @@ class Recording:
             )
         return {sql: group for sql, group in grouped.items() if len(group) > 1}
 
+    def for_display(self) -> Recording:
+        """Include plans and failed statements in a debug server's SQL pane.
+
+        Keep the original SQL and parameters on the application recording.
+        """
+        statements = []
+        for statement in self.statements:
+            notes = statement.error or statement.plan
+            if notes:
+                comments = "\n".join(f"-- {line}" for line in notes.splitlines())
+                statements.append(
+                    replace(statement, sql=f"{statement.sql}\n{comments}")
+                )
+            else:
+                statements.append(statement)
+        return replace(self, statements=statements)
+
     def log(
         self,
         logger: logging.Logger,
@@ -218,6 +252,9 @@ class Recording:
         if self.label:
             head = f"{self.label}: {head}"
         notes = []
+        failed = sum(one.error is not None for one in self.statements)
+        if failed:
+            notes.append(f"{failed} failed")
         if self.duplicates:
             repeated = sum(len(group) for group in self.duplicates.values())
             notes.append(f"{repeated} repeated")
@@ -339,6 +376,7 @@ def require_expectation(
     count: int | None,
     at_most: int | None,
     duplicates: bool,  # noqa: FBT001  (it mirrors the caller's keyword)
+    max_duration_ms: float | None,
 ) -> None:
     """Refuse a block that asserts nothing, before it runs rather than after.
 
@@ -346,11 +384,18 @@ def require_expectation(
         count: The statements the block is expected to run.
         at_most: A ceiling on them.
         duplicates: Whether a statement may run more than once.
+        max_duration_ms: The most time all statements may take together.
 
     Raises:
-        TypeError: if none of the three was asked for.
+        TypeError: if no check was requested.
+        ValueError: if the time limit is negative or not finite.
 
     """
+    if max_duration_ms is not None:
+        if max_duration_ms < 0 or not math.isfinite(max_duration_ms):
+            message = "max_duration_ms must be finite and non-negative"
+            raise ValueError(message)
+        return
     if count is None and at_most is None and duplicates:
         message = "assert_queries needs something to assert"
         raise TypeError(message)
@@ -362,6 +407,7 @@ def check(
     count: int | None,
     at_most: int | None,
     duplicates: bool,
+    max_duration_ms: float | None,
 ) -> None:
     """Fail unless the recording matches what the block said.
 
@@ -370,6 +416,7 @@ def check(
         count: The statements it was expected to run.
         at_most: A ceiling on them.
         duplicates: Whether a statement may run more than once.
+        max_duration_ms: The most time all statements may take together.
 
     Raises:
         AssertionError: with the reason and the statements behind it.
@@ -379,6 +426,11 @@ def check(
         _fail(recording, f"{recording.count} queries, expected {count}")
     if at_most is not None and recording.count > at_most:
         _fail(recording, f"{recording.count} queries, expected at most {at_most}")
+    if max_duration_ms is not None and recording.milliseconds > max_duration_ms:
+        _fail(
+            recording,
+            f"{recording.milliseconds:.3f}ms of SQL, expected at most {max_duration_ms}ms",
+        )
     if not duplicates and recording.duplicates:
         repeated = sum(len(group) for group in recording.duplicates.values())
         _fail(recording, f"{repeated} of the queries repeat another")

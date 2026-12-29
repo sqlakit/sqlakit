@@ -516,6 +516,11 @@ def feed(page: UncountedPage[User]) -> list[User]:
     return list(page.items)  # `page.total` is None, and the type says so
 ```
 
+A page needs a positive `limit` and a non-negative `offset`. Both kinds
+of page count a model once even if a join returns several rows for it.
+For example, a user with three posts takes one place on a page of users.
+The first position in the requested order determines that place.
+
 ### Cursor pagination
 
 Use it for feeds, APIs, and anything scrolled. The cost does not grow with
@@ -571,8 +576,9 @@ class User(Base):
 ```
 
 Order by the model's own columns, and only by ones that are never NULL. The
-cursor reads its values from the returned rows, so the ordering must
-consist of columns present on those rows. `sa.text("name")`, an expression
+query reads the sort values in the same statement, even when you leave
+them out of `load_only()`. The attributes stay deferred on the instance.
+`sa.text("name")`, an expression
 such as `func.lower(...)`, or a column of a joined table raises
 `UncomparableOrderingError`. The column's type does not matter: a `str` pages
 as well as an `int`. A row with NULL in an ordering column raises
@@ -749,6 +755,56 @@ with db.transaction():
     db.query(User).create_many([{"name": "ada"}, {"name": "grace"}])
 ```
 
+## Find or create a row
+
+If two requests can register the same email, put a unique constraint on
+`User.email`. Give `get_or_create()` the fields to look up and the other
+values to use on insert.
+
+```python
+with db.transaction():
+    user, created = db.query(User).get_or_create(email=email, defaults={"name": name})
+```
+
+If the user exists, you get that instance and `False`. Its name stays as
+it was. To change it too, use `update_or_create()`.
+
+```python
+with db.transaction():
+    user, created = db.query(User).update_or_create(
+        email=email, defaults={"name": name}
+    )
+```
+
+Keep lookup fields out of `defaults`. Both calls insert inside a savepoint.
+On an integrity error they roll back to it and look up the same row again.
+If the row is still missing, the original error reaches you. A transaction
+whose snapshot cannot see the other writer's row may need a retry.
+
+## Insert or update a batch
+
+When importing users, keep each email and replace the name on a match.
+
+```python
+with db.transaction():
+    count = db.query(User).upsert_many(
+        [{"email": email, "name": name}],
+        conflict=["email"],
+        update=["name"],
+    )
+```
+
+Use a primary key or a unique key for `conflict`. Every row needs the same
+fields. Use model attribute names even if a column has another name in
+the database. With `update=[]`, existing rows stay as they are. The count
+includes every input row, even one you kept unchanged.
+
+`PostgreSQL` and `SQLite` use `ON CONFLICT`. Refresh any instances you
+already loaded before reading their new values. Other databases look up
+each key with `FOR UPDATE` and insert under a savepoint on a miss. Use
+a transaction for the whole batch. A filtered query raises
+`BulkQueryError`, since an insert could match a hidden row.
+
 ## Bulk updates and deletes
 
 ```python
@@ -759,8 +815,9 @@ with db.transaction():
 ```
 
 Both run one statement and return the number of affected rows. Only the
-filtering stays: a query that also has `order_by`, `limit`, `offset` or
-a join raises `BulkQueryError` instead of silently dropping them.
+filtering stays. A query with `order_by`, `limit`, `offset`, `fetch`, a
+join, `select_from`, `group_by` or `having` raises `BulkQueryError` before
+the write.
 
 A write needs a block, like any query. Inside a transaction the commit is left
 to the block. In `connect()` or `autocommit()`, where there is no transaction,
